@@ -1,17 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   AlertCircle,
   Check,
   CheckCircle2,
@@ -30,17 +18,18 @@ import {
 import { ActivationKeyGeneratorPanel } from './ActivationKeyGeneratorPanel';
 import { getLevelLabel, getStreamLabel, SUBJECTS } from '../data/curriculum';
 import {
+  adminBatchImportQuestions,
+  adminDeleteQuestionById,
+  adminFetchUsersAndStats,
+  adminSaveQuestion,
+  adminUpdateApproval,
+  adminUpdateUserPlan,
+} from '../lib/backend';
+import {
   downloadSampleExcelTemplate,
   exportQuestionsToExcel,
   parseQuestionsFromExcel,
 } from '../lib/excelQuestions';
-import {
-  buildNormalizedUserPayload,
-  db,
-  handleFirestoreError,
-  isLegacyUserDoc,
-  OperationType,
-} from '../lib/firebase';
 import {
   ApprovalStatus,
   MCQQuestion,
@@ -114,31 +103,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLoadingUsers(true);
     setUsersLoadError('');
     try {
-      const uSnap = await getDocs(query(collection(db, 'users'), limit(100)));
-      const list: UserProfile[] = [];
-      uSnap.forEach((d) => {
-        const data = d.data() as UserProfile;
-        list.push({ ...data, uid: data.uid || d.id });
-      });
-      list.sort((a, b) => {
-        const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds || 0;
-        const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds || 0;
-        return bSec - aSec;
-      });
-      setUsersList(list);
-
-      const aSnap = await getDocs(query(collection(db, 'testAttempts'), limit(100)));
-      setAttemptsCount(aSnap.size);
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.LIST, 'users');
-      } catch (wrapped) {
-        setUsersLoadError(
-          wrapped instanceof Error
-            ? 'वापरकर्ता माहिती लोड करताना अडचण आली. कृपया पुन्हा प्रयत्न करा.'
-            : 'डेटा लोड करताना अडचण आली.'
-        );
-      }
+      const { users, attemptsCount: aCount } = await adminFetchUsersAndStats();
+      setUsersList(users);
+      setAttemptsCount(aCount);
+    } catch {
+      setUsersLoadError(
+        'वापरकर्ता माहिती लोड करताना अडचण आली. कृपया पुन्हा प्रयत्न करा.'
+      );
     } finally {
       setLoadingUsers(false);
     }
@@ -197,11 +168,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavingQ(true);
     const isFreeSample = subjectId === 'cdp' && chapterNo === 1;
     try {
-      const qId =
-        editingId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-      if (editingId) {
-        await updateDoc(doc(db, 'questions', editingId), {
+      await adminSaveQuestion(
+        adminUser.uid,
+        {
           level,
           subjectId,
           chapterNo,
@@ -212,35 +181,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           explanation: exp,
           difficulty,
           isFreeSample,
-          updatedAt: serverTimestamp(),
-        });
-        setStatusMessage('प्रश्न यशस्वीरित्या अद्ययावत केला.');
-      } else {
-        await setDoc(doc(db, 'questions', qId), {
-          id: qId,
-          level,
-          subjectId,
-          chapterNo,
-          chapterTitle: cTitle,
-          questionText: qText,
-          options: [o0, o1, o2, o3],
-          correctIndex,
-          explanation: exp,
-          difficulty,
-          isFreeSample,
-          createdBy: adminUser.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        setStatusMessage('नवीन MCQ प्रश्न यशस्वीरित्या जतन झाला.');
-      }
+        },
+        editingId
+      );
+      setStatusMessage(
+        editingId
+          ? 'प्रश्न यशस्वीरित्या अद्ययावत केला.'
+          : 'नवीन MCQ प्रश्न यशस्वीरित्या जतन झाला.'
+      );
       resetForm();
       onQuestionsChanged();
     } catch (err) {
-      handleFirestoreError(
-        err,
-        editingId ? OperationType.UPDATE : OperationType.CREATE,
-        'questions'
+      setStatusMessage(
+        err instanceof Error
+          ? `प्रश्न जतन करताना त्रुटी: ${err.message}`
+          : 'प्रश्न जतन करताना त्रुटी आली.'
       );
     } finally {
       setSavingQ(false);
@@ -266,10 +221,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteQuestion = async (qId: string) => {
     try {
-      await deleteDoc(doc(db, 'questions', qId));
+      await adminDeleteQuestionById(qId);
       onQuestionsChanged();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `questions/${qId}`);
+      setStatusMessage(
+        err instanceof Error ? `प्रश्न काढताना त्रुटी: ${err.message}` : 'त्रुटी आली.'
+      );
     }
   };
 
@@ -294,24 +251,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return;
       }
 
-      // Write in Firestore batches (max 400 per batch)
-      for (let i = 0; i < validQuestions.length; i += 400) {
-        const chunk = validQuestions.slice(i, i + 400);
-        const batch = writeBatch(db);
-        chunk.forEach((q, idx) => {
-          const qId = `q_xl_${Date.now()}_${i + idx}_${Math.random()
-            .toString(36)
-            .slice(2, 6)}`;
-          batch.set(doc(db, 'questions', qId), {
-            ...q,
-            id: qId,
-            createdBy: adminUser.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        });
-        await batch.commit();
-      }
+      await adminBatchImportQuestions(adminUser.uid, validQuestions);
 
       setExcelFeedback({
         ok: `${validQuestions.length} प्रश्न Excel मधून यशस्वीरित्या जोडले गेले.`,
@@ -334,34 +274,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleToggleUserPlan = async (targetUser: UserProfile) => {
     const nextPlan: PlanType = targetUser.plan === 'paid' ? 'free' : 'paid';
-    const docId = targetUser.uid;
     try {
-      if (isLegacyUserDoc(targetUser)) {
-        const normalized = buildNormalizedUserPayload(targetUser, docId, {
-          plan: nextPlan,
-        });
-        await setDoc(doc(db, 'users', docId), normalized);
-        setUsersList((prev) =>
-          prev.map((u) =>
-            u.uid === docId
-              ? {
-                  ...normalized,
-                  createdAt: u.createdAt || normalized.createdAt,
-                }
-              : u
-          )
-        );
-      } else {
-        await updateDoc(doc(db, 'users', docId), {
-          plan: nextPlan,
-          updatedAt: serverTimestamp(),
-        });
-        setUsersList((prev) =>
-          prev.map((u) => (u.uid === docId ? { ...u, plan: nextPlan } : u))
-        );
-      }
+      const updated = await adminUpdateUserPlan(targetUser, nextPlan);
+      setUsersList((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? updated : u))
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${docId}`);
+      setUsersLoadError(
+        err instanceof Error ? err.message : 'प्लॅन अद्ययावत करताना त्रुटी आली.'
+      );
     }
   };
 
@@ -369,36 +290,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     targetUser: UserProfile,
     nextStatus: ApprovalStatus
   ) => {
-    const docId = targetUser.uid;
     try {
-      if (isLegacyUserDoc(targetUser)) {
-        const normalized = buildNormalizedUserPayload(targetUser, docId, {
-          approvalStatus: nextStatus,
-        });
-        await setDoc(doc(db, 'users', docId), normalized);
-        setUsersList((prev) =>
-          prev.map((u) =>
-            u.uid === docId
-              ? {
-                  ...normalized,
-                  createdAt: u.createdAt || normalized.createdAt,
-                }
-              : u
-          )
-        );
-      } else {
-        await updateDoc(doc(db, 'users', docId), {
-          approvalStatus: nextStatus,
-          updatedAt: serverTimestamp(),
-        });
-        setUsersList((prev) =>
-          prev.map((u) =>
-            u.uid === docId ? { ...u, approvalStatus: nextStatus } : u
-          )
-        );
-      }
+      const updated = await adminUpdateApproval(targetUser, nextStatus);
+      setUsersList((prev) =>
+        prev.map((u) => (u.uid === targetUser.uid ? updated : u))
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${docId}`);
+      setUsersLoadError(
+        err instanceof Error ? err.message : 'स्थिती अद्ययावत करताना त्रुटी आली.'
+      );
     }
   };
 

@@ -17,6 +17,7 @@ import {
   SUBSCRIPTION_FEE_INR,
   SUBSCRIPTION_MONTHS,
 } from '../lib/activationKey';
+import { adminSyncGeneratedKey } from '../lib/backend';
 import {
   GeneratedKeyRecord,
   loadGeneratedKeysHistory,
@@ -75,6 +76,7 @@ export const ActivationKeyGeneratorPanel: React.FC<ActivationKeyGeneratorPanelPr
         createdAt: Date.now(),
       };
       setHistory(saveGeneratedKeyRecord(rec));
+      void adminSyncGeneratedKey(rec);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Activation Key तयार करताना त्रुटी आली.'

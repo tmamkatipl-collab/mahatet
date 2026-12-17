@@ -1,12 +1,5 @@
 import React, { useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  User,
-} from 'firebase/auth';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import {
   AlertCircle,
   BookOpen,
   Check,
@@ -20,6 +13,7 @@ import {
   Shield,
   Smartphone,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import { getSubjectsForUser } from '../data/curriculum';
 import {
@@ -30,15 +24,14 @@ import {
   verifyOfflineAdminPin,
 } from '../lib/activationKey';
 import {
-  auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  db,
-  generateStudentLoginId,
-  googleProvider,
-  handleFirestoreError,
-  loginIdToAuthEmail,
-  OperationType,
-} from '../lib/firebase';
+  AuthSessionUser,
+  completeAdminProfile,
+  loginAdminWithEmailPassword,
+  loginAdminWithGoogle,
+  loginOnlineStudentWithId,
+  registerOnlineStudent,
+} from '../lib/backend';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from '../lib/supabase';
 import { saveOfflineProfile } from '../lib/offlineStorage';
 import { ExamLevel, SecondaryStream, UserProfile } from '../types';
 import { ActivationKeyGeneratorPanel } from './ActivationKeyGeneratorPanel';
@@ -46,22 +39,24 @@ import { OfflineIndicator } from './OfflineIndicator';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthPortalProps {
-  pendingGoogleUser: User | null;
+  pendingAdminUser: AuthSessionUser | null;
   onProfileSaved: (profile: UserProfile) => void;
   onOfflineStudentStarted: (profile: UserProfile) => void;
-  onCancelPendingGoogle: () => void;
+  onCancelPendingAdmin: () => void;
 }
 
-type AuthMode = 'offline_start' | 'student_login' | 'admin_login';
+type StudentTabMode = 'offline_start' | 'student_login';
 
 export const AuthPortal: React.FC<AuthPortalProps> = ({
-  pendingGoogleUser,
+  pendingAdminUser,
   onProfileSaved,
   onOfflineStudentStarted,
-  onCancelPendingGoogle,
+  onCancelPendingAdmin,
 }) => {
-  const [mode, setMode] = useState<AuthMode>('offline_start');
-  const [name, setName] = useState(pendingGoogleUser?.displayName || '');
+  const [mode, setMode] = useState<StudentTabMode>('offline_start');
+  const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
+
+  const [name, setName] = useState(pendingAdminUser?.displayName || '');
   const [mobile, setMobile] = useState('');
   const [loginIdInput, setLoginIdInput] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
@@ -71,9 +66,10 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
   const [activationKeyInput, setActivationKeyInput] = useState('');
   const [showKeyField, setShowKeyField] = useState(false);
 
-  // Offline Admission PIN unlock for key generator
+  // Offline Admission PIN unlock for key generator inside bottom Admin modal
   const [adminPin, setAdminPin] = useState('');
   const [offlineKeygenUnlocked, setOfflineKeygenUnlocked] = useState(false);
+  const [adminErrorMsg, setAdminErrorMsg] = useState('');
 
   // Online student sub-toggle inside student_login tab
   const [onlineStudentAction, setOnlineStudentAction] = useState<'login' | 'register'>('login');
@@ -164,41 +160,28 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
     setLoading(true);
     try {
-      const assignedLoginId = generateStudentLoginId();
-      const syntheticEmail = loginIdToAuthEmail(assignedLoginId);
-      const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
-
-      const newProfile: UserProfile = {
-        uid: cred.user.uid,
-        loginId: assignedLoginId,
+      const { profile } = await registerOnlineStudent({
         name: cleanName,
         mobile: cleanMobile,
+        password,
         level,
         stream: effectiveStream,
         plan: existingLicense.isActive ? 'paid' : 'free',
-        role: 'student',
-        approvalStatus: 'pending',
         deviceCode,
         planExpiresAt: existingLicense.expiresAt ?? undefined,
-      };
-
-      try {
-        await setDoc(doc(db, 'users', cred.user.uid), {
-          ...newProfile,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        setRegisteredReceipt(newProfile);
-        onProfileSaved(newProfile);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${cred.user.uid}`);
-      }
+      });
+      setRegisteredReceipt(profile);
+      onProfileSaved(profile);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/weak-password') {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('Supabase')) {
+        setErrorMsg(msg);
+      } else if (msg.toLowerCase().includes('password')) {
         setErrorMsg('कृपया अधिक मजबूत पासवर्ड (किमान ६ अक्षरे) निवडा.');
       } else {
-        setErrorMsg('ऑनलाईन नोंदणीसाठी इंटरनेट आवश्यक आहे. ऑफलाईन अभ्यासासाठी पहिला टॅब वापरा.');
+        setErrorMsg(
+          'ऑनलाईन नोंदणीसाठी इंटरनेट किंवा Supabase सेटअप आवश्यक आहे. ऑफलाईन अभ्यासासाठी पहिला टॅब वापरा.'
+        );
       }
     } finally {
       setLoading(false);
@@ -221,19 +204,14 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
     setLoading(true);
     try {
-      const syntheticEmail = loginIdToAuthEmail(cleanId);
-      await signInWithEmailAndPassword(auth, syntheticEmail, password);
+      await loginOnlineStudentWithId(cleanId, password);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/user-not-found' ||
-        code === 'auth/wrong-password'
-      ) {
-        setErrorMsg('User ID किंवा पासवर्ड चुकीचा आहे.');
-      } else {
-        setErrorMsg('लॉगिन करताना अडचण आली. इंटरनेट तपासा किंवा ऑफलाईन प्रवेश वापरा.');
-      }
+      const msg = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        msg.includes('Supabase')
+          ? msg
+          : 'User ID किंवा पासवर्ड चुकीचा आहे (किंवा इंटरनेट तपासा).'
+      );
     } finally {
       setLoading(false);
     }
@@ -241,38 +219,43 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
   const handleAdminEmailPasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg('');
+    setAdminErrorMsg('');
 
     const email = adminEmail.trim();
     if (!email || !email.includes('@')) {
-      setErrorMsg('कृपया वैध Admin Email टाका.');
+      setAdminErrorMsg('कृपया वैध Admin Email टाका.');
       return;
     }
     if (password.length < 6) {
-      setErrorMsg('कृपया पासवर्ड टाका.');
+      setAdminErrorMsg('कृपया पासवर्ड टाका.');
       return;
     }
 
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, email, password);
-    } catch {
-      setErrorMsg('Admin Email किंवा पासवर्ड चुकीचा आहे.');
+      await loginAdminWithEmailPassword(email, password);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      setAdminErrorMsg(
+        msg.includes('Supabase') ? msg : 'Admin Email किंवा पासवर्ड चुकीचा आहे.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
   const handleAdminGoogleSignIn = async () => {
-    setErrorMsg('');
+    setAdminErrorMsg('');
     setLoading(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await loginAdminWithGoogle();
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code !== 'auth/popup-closed-by-user') {
-        setErrorMsg('Google Email लॉगिन करताना अडचण आली. इंटरनेट व पॉप-अप तपासा.');
-      }
+      const msg = err instanceof Error ? err.message : '';
+      setAdminErrorMsg(
+        msg.includes('Supabase')
+          ? msg
+          : 'Google Email लॉगिन करताना अडचण आली. इंटरनेट व पॉप-अप तपासा.'
+      );
     } finally {
       setLoading(false);
     }
@@ -280,18 +263,18 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
 
   const handleUnlockOfflineKeygen = (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg('');
+    setAdminErrorMsg('');
     if (verifyOfflineAdminPin(adminPin)) {
       setOfflineKeygenUnlocked(true);
       setAdminPin('');
     } else {
-      setErrorMsg('Admission PIN चुकीचा आहे.');
+      setAdminErrorMsg('Admission PIN चुकीचा आहे.');
     }
   };
 
   const handleCompleteAdminProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingGoogleUser) return;
+    if (!pendingAdminUser) return;
     setErrorMsg('');
 
     const cleanName = name.trim();
@@ -306,8 +289,8 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     }
 
     const isAdminUser =
-      pendingGoogleUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-      pendingGoogleUser.emailVerified;
+      pendingAdminUser.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+      pendingAdminUser.emailVerified;
 
     if (!isAdminUser) {
       setErrorMsg('फक्त अधिकृत Admin Email खात्यास येथे प्रवेश आहे.');
@@ -315,27 +298,15 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     }
 
     setLoading(true);
-    const adminProfile: UserProfile = {
-      uid: pendingGoogleUser.uid,
-      loginId: 'ADMIN',
-      name: cleanName,
-      mobile: cleanMobile,
-      level: 'primary',
-      stream: 'none',
-      plan: 'paid',
-      role: 'admin',
-      approvalStatus: 'approved',
-    };
-
     try {
-      await setDoc(doc(db, 'users', pendingGoogleUser.uid), {
-        ...adminProfile,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const adminProfile = await completeAdminProfile({
+        uid: pendingAdminUser.uid,
+        name: cleanName,
+        mobile: cleanMobile,
       });
       onProfileSaved(adminProfile);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${pendingGoogleUser.uid}`);
+    } catch {
+      setErrorMsg('Admin माहिती जतन करताना अडचण आली. कृपया पुन्हा प्रयत्न करा.');
     } finally {
       setLoading(false);
     }
@@ -347,15 +318,9 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
     setTimeout(() => setCopiedId(false), 2000);
   };
 
-  const scrollToForm = (targetMode: AuthMode) => {
-    setMode(targetMode);
-    setErrorMsg('');
-    document.getElementById('auth-card')?.scrollIntoView({ behavior: 'smooth' });
-  };
-
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
-      {/* Compact Sticky Top Bar */}
+      {/* Clean Student-Only Top Bar (No Admin button next to student login) */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 pt-safe">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
           <a
@@ -372,24 +337,16 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
             <a href="#plans" className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0">
               प्लॅन (₹४९९ / ४ महिने)
             </a>
-            <button
-              type="button"
-              onClick={() => scrollToForm('admin_login')}
-              className="hover:text-indigo-700 transition-colors whitespace-nowrap shrink-0"
-            >
-              ॲडमिशन / Key जनरेटर
-            </button>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
             <PWAInstallButton compact={true} />
-            <button
-              type="button"
-              onClick={() => scrollToForm('admin_login')}
-              className="px-3 py-2 border border-slate-200 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+            <a
+              href="#auth-card"
+              className="px-3.5 py-2 bg-indigo-700 text-white text-xs sm:text-sm font-semibold rounded-xl hover:bg-indigo-800 transition-colors whitespace-nowrap shrink-0 min-h-[44px] inline-flex items-center"
             >
-              Admin
-            </button>
+              अभ्यास सुरू करा
+            </a>
           </div>
         </div>
       </header>
@@ -399,21 +356,21 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           <OfflineIndicator />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-stretch">
-            {/* Right-first on Mobile for quick thumb onboarding, Left on Desktop */}
+            {/* Student-Only Auth / Quick-Start Card */}
             <div className="lg:col-span-6 lg:order-2" id="auth-card">
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-7 h-full flex flex-col justify-between">
-                {pendingGoogleUser ? (
+                {pendingAdminUser ? (
                   <form onSubmit={handleCompleteAdminProfile} className="space-y-5">
                     <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                       <div>
                         <h2 className="text-xl font-bold text-slate-900">Admin खाते माहिती पूर्ण करा</h2>
                         <p className="text-sm text-slate-600 mt-0.5">
-                          ईमेल: {pendingGoogleUser.email}
+                          ईमेल: {pendingAdminUser.email}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={onCancelPendingGoogle}
+                        onClick={onCancelPendingAdmin}
                         className="text-xs font-semibold text-slate-500 hover:text-slate-800 px-2 py-1 min-h-[36px]"
                       >
                         बाहेर पडा
@@ -470,7 +427,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                     <div className="space-y-2">
                       <h2 className="text-2xl font-bold text-slate-900">ऑनलाईन नोंदणी यशस्वी!</h2>
                       <p className="text-sm text-slate-600 leading-relaxed">
-                        तुमचा Login User ID खाली दिला आहे. कृपया हा ID जतन करा.
+                        तुमचा Login User ID खाली दिला आहे. कृपया हा ID जतन करा. Admin ने मंजुरी दिल्यानंतर तुम्ही या User ID ने लॉगिन करू शकता.
                       </p>
                     </div>
                     <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 flex items-center justify-between gap-3">
@@ -492,21 +449,21 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {/* 3-Tab Mode Switcher */}
-                    <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
+                    {/* Strictly 2 Student-Facing Tabs (No Admin tab here) */}
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
                       <button
                         type="button"
                         onClick={() => {
                           setMode('offline_start');
                           setErrorMsg('');
                         }}
-                        className={`py-2 px-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors min-h-[44px] ${
+                        className={`py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors min-h-[44px] ${
                           mode === 'offline_start'
                             ? 'bg-white text-indigo-800 shadow-sm'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        मोबाईल / ऑफलाईन
+                        मोबाईल / ऑफलाईन अभ्यास
                       </button>
                       <button
                         type="button"
@@ -514,27 +471,13 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           setMode('student_login');
                           setErrorMsg('');
                         }}
-                        className={`py-2 px-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors min-h-[44px] ${
+                        className={`py-2.5 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-colors min-h-[44px] ${
                           mode === 'student_login'
                             ? 'bg-white text-indigo-800 shadow-sm'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        ऑनलाईन लॉगिन
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMode('admin_login');
-                          setErrorMsg('');
-                        }}
-                        className={`py-2 px-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors min-h-[44px] ${
-                          mode === 'admin_login'
-                            ? 'bg-white text-indigo-800 shadow-sm'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        ॲडमिशन / Admin
+                        विद्यार्थी लॉगिन / नोंदणी
                       </button>
                     </div>
 
@@ -553,7 +496,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                           <button
                             type="button"
                             onClick={handleCopyDeviceCode}
-                            className="px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-800 text-xs font-bold inline-flex items-center gap-1 min-h-[38px] shrink-0"
+                            className="px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-800 text-xs font-bold inline-flex items-center gap-1 min-h-[40px] shrink-0"
                           >
                             {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedCode ? 'कॉपी' : 'कोड कॉपी'}</span>
@@ -740,7 +683,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                               setOnlineStudentAction('login');
                               setErrorMsg('');
                             }}
-                            className={`flex-1 py-2 text-xs font-semibold rounded-lg min-h-[38px] ${
+                            className={`flex-1 py-2 text-xs font-semibold rounded-lg min-h-[40px] ${
                               onlineStudentAction === 'login'
                                 ? 'bg-white text-indigo-800 shadow-sm'
                                 : 'text-slate-600'
@@ -754,7 +697,7 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                               setOnlineStudentAction('register');
                               setErrorMsg('');
                             }}
-                            className={`flex-1 py-2 text-xs font-semibold rounded-lg min-h-[38px] ${
+                            className={`flex-1 py-2 text-xs font-semibold rounded-lg min-h-[40px] ${
                               onlineStudentAction === 'register'
                                 ? 'bg-white text-indigo-800 shadow-sm'
                                 : 'text-slate-600'
@@ -860,111 +803,6 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
                               {loading ? 'नोंदणी सुरू आहे...' : 'ऑनलाईन नोंदणी करा'}
                             </button>
                           </form>
-                        )}
-                      </div>
-                    )}
-
-                    {mode === 'admin_login' && (
-                      <div className="space-y-4 py-1">
-                        {/* Offline Key Generator PIN Access */}
-                        {offlineKeygenUnlocked ? (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-bold text-emerald-700">
-                                ऑफलाईन ॲडमिशन Key जनरेटर सुरू
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setOfflineKeygenUnlocked(false)}
-                                className="text-xs font-semibold text-slate-600 hover:text-slate-900"
-                              >
-                                बंद करा
-                              </button>
-                            </div>
-                            <ActivationKeyGeneratorPanel allowPinConfig={false} />
-                          </div>
-                        ) : (
-                          <>
-                            <form
-                              onSubmit={handleUnlockOfflineKeygen}
-                              className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2.5"
-                            >
-                              <p className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
-                                <KeyRound className="w-4 h-4 text-amber-700" />
-                                <span>ऑफलाईन ॲडमिशन Key जनरेटर (PIN द्वारे)</span>
-                              </p>
-                              <div className="flex gap-2">
-                                <input
-                                  type="password"
-                                  value={adminPin}
-                                  onChange={(e) => setAdminPin(e.target.value)}
-                                  placeholder="Admission PIN टाका"
-                                  className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl text-sm min-h-[42px]"
-                                  required
-                                />
-                                <button
-                                  type="submit"
-                                  className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 min-h-[42px] whitespace-nowrap"
-                                >
-                                  उघडा
-                                </button>
-                              </div>
-                            </form>
-
-                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1">
-                              <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                                <Shield className="w-4 h-4 text-indigo-700" />
-                                <span>ऑनलाईन Admin पोर्टल (Firebase Login)</span>
-                              </p>
-                              <p className="text-xs text-slate-600">
-                                प्रश्न Excel मधून Import/Export व विद्यार्थी व्यवस्थापनासाठी लॉगिन करा.
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={handleAdminGoogleSignIn}
-                              disabled={loading}
-                              className="w-full py-3 px-4 bg-indigo-700 text-white font-semibold text-sm rounded-xl hover:bg-indigo-800 transition-colors flex items-center justify-center gap-2.5 min-h-[48px]"
-                            >
-                              <Mail className="w-4 h-4" />
-                              <span>Google Email ने Admin लॉगिन करा</span>
-                            </button>
-
-                            <form onSubmit={handleAdminEmailPasswordLogin} className="space-y-3">
-                              <input
-                                type="email"
-                                value={adminEmail}
-                                onChange={(e) => setAdminEmail(e.target.value)}
-                                placeholder="Admin Email"
-                                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm min-h-[44px]"
-                                required
-                              />
-                              <input
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                placeholder="Admin पासवर्ड"
-                                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm min-h-[44px]"
-                                required
-                              />
-
-                              {errorMsg && (
-                                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2.5">
-                                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-                                  <span>{errorMsg}</span>
-                                </div>
-                              )}
-
-                              <button
-                                type="submit"
-                                disabled={loading}
-                                className="w-full py-2.5 px-4 border border-slate-300 text-slate-800 font-semibold text-sm rounded-xl hover:bg-slate-50 transition-colors min-h-[44px]"
-                              >
-                                Email ने लॉगिन करा
-                              </button>
-                            </form>
-                          </>
                         )}
                       </div>
                     )}
@@ -1134,6 +972,160 @@ export const AuthPortal: React.FC<AuthPortalProps> = ({
           </div>
         </section>
       </main>
+
+      {/* Bottom Footer with Discreet Admin / Admission Login */}
+      <footer className="border-t border-slate-200 bg-white py-6 pb-safe">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="text-center sm:text-left">
+            <p className="text-sm font-bold text-slate-800">महा-TET अभ्यासिका</p>
+            <p className="text-xs text-slate-500">
+              महाराष्ट्र शिक्षक पात्रता परीक्षा (पेपर १ व पेपर २) सराव पोर्टल
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAdminErrorMsg('');
+              setAdminDrawerOpen(true);
+            }}
+            className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-indigo-800 hover:border-indigo-200 hover:bg-indigo-50/40 text-xs font-semibold inline-flex items-center gap-2 min-h-[44px] transition-colors"
+          >
+            <Shield className="w-4 h-4 text-slate-500" />
+            <span>प्रशासन / ॲडमिशन लॉगिन (Admin)</span>
+          </button>
+        </div>
+      </footer>
+
+      {/* Admin / Admission Login Modal (Triggered from Footer) */}
+      {adminDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl border border-slate-200 max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-5 pb-safe">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-indigo-700" />
+                  <span>प्रशासन व ॲडमिशन लॉगिन</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  केवळ अधिकृत ॲडमिन व ॲडमिशन विभागासाठी
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminDrawerOpen(false)}
+                className="w-11 h-11 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 shrink-0"
+                aria-label="बंद करा"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {offlineKeygenUnlocked ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-700">
+                    ऑफलाईन ॲडमिशन Key जनरेटर सुरू
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOfflineKeygenUnlocked(false)}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-900 min-h-[36px] px-2"
+                  >
+                    बंद करा
+                  </button>
+                </div>
+                <ActivationKeyGeneratorPanel allowPinConfig={false} />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleUnlockOfflineKeygen}
+                  className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2.5"
+                >
+                  <p className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <KeyRound className="w-4 h-4 text-amber-700" />
+                    <span>ऑफलाईन ॲडमिशन Key जनरेटर (PIN द्वारे)</span>
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={adminPin}
+                      onChange={(e) => setAdminPin(e.target.value)}
+                      placeholder="Admission PIN टाका"
+                      className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl text-sm min-h-[44px]"
+                      required
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 min-h-[44px] whitespace-nowrap"
+                    >
+                      उघडा
+                    </button>
+                  </div>
+                </form>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1">
+                  <p className="text-xs font-bold text-slate-800">
+                    ऑनलाईन Admin पोर्टल लॉगिन
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    प्रश्न Excel मधून Import/Export व विद्यार्थी व्यवस्थापनासाठी लॉगिन करा.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAdminGoogleSignIn}
+                  disabled={loading}
+                  className="w-full py-3 px-4 bg-indigo-700 text-white font-semibold text-sm rounded-xl hover:bg-indigo-800 transition-colors flex items-center justify-center gap-2.5 min-h-[48px]"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>Google Email ने Admin लॉगिन करा</span>
+                </button>
+
+                <form onSubmit={handleAdminEmailPasswordLogin} className="space-y-3">
+                  <input
+                    type="email"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    placeholder="Admin Email"
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm min-h-[44px]"
+                    required
+                  />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Admin पासवर्ड"
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm min-h-[44px]"
+                    required
+                  />
+
+                  {adminErrorMsg && (
+                    <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2.5">
+                      <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+                      <span>{adminErrorMsg}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-2.5 px-4 border border-slate-300 text-slate-800 font-semibold text-sm rounded-xl hover:bg-slate-50 transition-colors min-h-[44px]"
+                  >
+                    Email ने लॉगिन करा
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,15 +1,4 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  setDoc,
-  where,
-} from 'firebase/firestore';
 import {
   AlertTriangle,
   Award,
@@ -33,6 +22,15 @@ import { StudentDashboard } from './components/StudentDashboard';
 import { getLevelLabel, getStreamLabel, getSubjectsForUser } from './data/curriculum';
 import { getActiveLicense, getOrCreateDeviceCode } from './lib/activationKey';
 import {
+  AuthSessionUser,
+  fetchCustomQuestions,
+  fetchOrBootstrapProfile,
+  fetchStudentActivity,
+  signOutActiveBackend,
+  subscribeToAuthChanges,
+} from './lib/backend';
+import { BOOTSTRAPPED_ADMIN_EMAIL } from './lib/supabase';
+import {
   clearOfflineProfile,
   loadOfflineAttempts,
   loadOfflineProfile,
@@ -44,15 +42,6 @@ import {
   loadAllStarterQuestions,
   loadSubjectsQuestions,
 } from './lib/questionLoader';
-import {
-  auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  buildNormalizedUserPayload,
-  db,
-  handleFirestoreError,
-  isLegacyUserDoc,
-  OperationType,
-} from './lib/firebase';
 import {
   MCQQuestion,
   StudyProgress,
@@ -87,7 +76,7 @@ function TabLoadingFallback() {
 
 function PortalShell() {
   const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string>('');
@@ -108,8 +97,8 @@ function PortalShell() {
   const [attempts, setAttempts] = useState<TestAttempt[]>([]);
 
   const isBootstrappedAdmin =
-    firebaseUser?.email === BOOTSTRAPPED_ADMIN_EMAIL &&
-    firebaseUser?.emailVerified === true;
+    sessionUser?.email === BOOTSTRAPPED_ADMIN_EMAIL &&
+    sessionUser?.emailVerified === true;
 
   const isAdmin = userProfile?.role === 'admin' || isBootstrappedAdmin;
 
@@ -192,24 +181,11 @@ function PortalShell() {
 
   const loadQuestionsForUser = useCallback(
     async (profile: UserProfile, adminFlag: boolean) => {
-      if (profile.isOfflineLocal) return;
-      if (!adminFlag && profile.approvalStatus !== 'approved') return;
       try {
-        const qRef = collection(db, 'questions');
-        const qQuery =
-          adminFlag || profile.plan === 'paid'
-            ? query(qRef, limit(200))
-            : query(qRef, where('isFreeSample', '==', true), limit(50));
-        const snap = await getDocs(qQuery);
-        const list: MCQQuestion[] = [];
-        snap.forEach((d) => list.push({ ...(d.data() as MCQQuestion), source: 'admin' }));
+        const list = await fetchCustomQuestions(profile, adminFlag);
         setAdminQuestions(list);
       } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'questions');
-        } catch (logged) {
-          console.warn('Could not load custom questions:', logged);
-        }
+        console.warn('Could not load custom questions:', err);
       }
     },
     []
@@ -219,68 +195,25 @@ function PortalShell() {
     async (uid: string, approvedOrAdmin: boolean) => {
       if (!approvedOrAdmin) return;
       try {
-        const progSnap = await getDocs(
-          query(collection(db, 'studyProgress', uid, 'subjects'), limit(20))
-        );
-        const pMap: Record<string, StudyProgress> = {};
-        progSnap.forEach((d) => {
-          const data = d.data() as StudyProgress;
-          pMap[data.subjectId] = data;
-        });
+        const { progressMap: pMap, attempts: attList } = await fetchStudentActivity(uid);
         setProgressMap(pMap);
-
-        const attSnap = await getDocs(
-          query(collection(db, 'testAttempts'), where('userId', '==', uid), limit(50))
-        );
-        const attList: TestAttempt[] = [];
-        attSnap.forEach((d) => attList.push(d.data() as TestAttempt));
-        attList.sort((a, b) => (b.id > a.id ? 1 : -1));
         setAttempts(attList);
       } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'studyProgress / testAttempts');
-        } catch (logged) {
-          console.warn('Could not load student data:', logged);
-        }
+        console.warn('Could not load student data:', err);
       }
     },
     []
   );
 
   const refreshProfile = useCallback(
-    async (fbUser: User) => {
+    async (authUsr: AuthSessionUser) => {
       setLoadingProfile(true);
       setProfileLoadError('');
       try {
-        const docSnap = await getDoc(doc(db, 'users', fbUser.uid));
-        if (docSnap.exists()) {
-          const rawProf = docSnap.data() as UserProfile;
-          let prof: UserProfile = { ...rawProf, uid: rawProf.uid || fbUser.uid };
+        let prof = await fetchOrBootstrapProfile(authUsr);
+        if (prof) {
           const isBootstrapped =
-            fbUser.email === BOOTSTRAPPED_ADMIN_EMAIL && fbUser.emailVerified;
-
-          if (
-            isBootstrapped &&
-            (prof.role !== 'admin' ||
-              prof.approvalStatus !== 'approved' ||
-              isLegacyUserDoc(prof))
-          ) {
-            const normalized = buildNormalizedUserPayload(prof, fbUser.uid, {
-              role: 'admin',
-              loginId: 'ADMIN',
-              approvalStatus: 'approved',
-            });
-            try {
-              await setDoc(doc(db, 'users', fbUser.uid), normalized);
-            } catch (syncErr) {
-              console.warn('Could not sync admin profile schema:', syncErr);
-            }
-            prof = {
-              ...normalized,
-              createdAt: prof.createdAt || normalized.createdAt,
-            };
-          }
-
+            authUsr.email === BOOTSTRAPPED_ADMIN_EMAIL && authUsr.emailVerified;
           const localLicense = getActiveLicense(prof.deviceCode || getOrCreateDeviceCode());
           if (localLicense.isActive && prof.plan !== 'paid') {
             prof = {
@@ -298,21 +231,15 @@ function PortalShell() {
           }
           await Promise.all([
             loadQuestionsForUser(prof, adminFlag),
-            loadStudentData(fbUser.uid, canAccess),
+            loadStudentData(authUsr.uid, canAccess),
           ]);
         } else {
           setUserProfile(null);
         }
       } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
-        } catch (wrapped) {
-          const msg =
-            wrapped instanceof Error
-              ? wrapped.message
-              : 'खाते माहिती लोड करताना अडचण आली.';
-          setProfileLoadError(msg);
-        }
+        const msg =
+          err instanceof Error ? err.message : 'खाते माहिती लोड करताना अडचण आली.';
+        setProfileLoadError(msg);
       } finally {
         setLoadingProfile(false);
         setAuthReady(true);
@@ -322,9 +249,9 @@ function PortalShell() {
   );
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      setFirebaseUser(fbUser);
-      if (!fbUser) {
+    const unsub = subscribeToAuthChanges(async (authUsr) => {
+      setSessionUser(authUsr);
+      if (!authUsr) {
         const offlineProf = loadOfflineProfile();
         if (offlineProf) {
           setUserProfile(offlineProf);
@@ -340,7 +267,7 @@ function PortalShell() {
         setAuthReady(true);
         return;
       }
-      await refreshProfile(fbUser);
+      await refreshProfile(authUsr);
     });
     return unsub;
   }, [refreshProfile]);
@@ -368,10 +295,9 @@ function PortalShell() {
   };
 
   const handleLogout = async () => {
-    if (firebaseUser) {
-      await signOut(auth);
-    }
+    await signOutActiveBackend();
     clearOfflineProfile();
+    setSessionUser(null);
     setUserProfile(null);
     setProfileLoadError('');
     setActiveTab('dashboard');
@@ -388,7 +314,7 @@ function PortalShell() {
     );
   }
 
-  if (firebaseUser && profileLoadError && !userProfile) {
+  if (sessionUser && profileLoadError && !userProfile) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4">
@@ -402,7 +328,7 @@ function PortalShell() {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => void refreshProfile(firebaseUser)}
+              onClick={() => void refreshProfile(sessionUser)}
               className="flex-1 py-2.5 px-4 bg-indigo-700 text-white text-sm font-semibold rounded-xl hover:bg-indigo-800 inline-flex items-center justify-center gap-2 min-h-[44px]"
             >
               <RefreshCw className="w-4 h-4" />
@@ -425,10 +351,10 @@ function PortalShell() {
   if (!userProfile) {
     return (
       <AuthPortal
-        pendingGoogleUser={firebaseUser}
+        pendingAdminUser={sessionUser}
         onProfileSaved={handleProfileSaved}
         onOfflineStudentStarted={handleOfflineStudentStarted}
-        onCancelPendingGoogle={handleLogout}
+        onCancelPendingAdmin={handleLogout}
       />
     );
   }
@@ -488,7 +414,7 @@ function PortalShell() {
             {!isRejected && (
               <button
                 type="button"
-                onClick={() => firebaseUser && void refreshProfile(firebaseUser)}
+                onClick={() => sessionUser && void refreshProfile(sessionUser)}
                 className="flex-1 py-2.5 px-4 bg-indigo-700 text-white text-sm font-semibold rounded-xl hover:bg-indigo-800 inline-flex items-center justify-center gap-2 min-h-[44px]"
               >
                 <RefreshCw className="w-4 h-4" />

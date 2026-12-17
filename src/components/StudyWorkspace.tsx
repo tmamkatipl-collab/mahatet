@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,8 +16,7 @@ import {
 } from 'lucide-react';
 import { getSubjectById, isChapterUnlocked } from '../data/curriculum';
 import { getChapterStudyNote } from '../data/marathiStudyNotes';
-import { db } from '../lib/firebase';
-import { saveOfflineSubjectProgress } from '../lib/offlineStorage';
+import { persistStudyProgress } from '../lib/backend';
 import { MCQQuestion, StudyProgress, SubjectId, UserProfile } from '../types';
 
 interface StudyWorkspaceProps {
@@ -195,24 +193,7 @@ export const StudyWorkspace: React.FC<StudyWorkspaceProps> = ({
     setSaving(true);
     setSaveError('');
     try {
-      if (user.isOfflineLocal) {
-        saveOfflineSubjectProgress(updatedPayload);
-        onProgressUpdated(updatedPayload);
-        return;
-      }
-
-      await setDoc(
-        doc(db, 'studyProgress', user.uid, 'subjects', subject.id),
-        {
-          ...updatedPayload,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      onProgressUpdated(updatedPayload);
-    } catch {
-      // Offline/network fallback: persist locally so study progress is never lost
-      saveOfflineSubjectProgress(updatedPayload);
+      await persistStudyProgress(user, updatedPayload);
       onProgressUpdated(updatedPayload);
     } finally {
       setSaving(false);

@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
   ArrowRight,
@@ -31,8 +30,7 @@ import {
   Paper2SubjectTestItem,
   PaperSectionMeta,
 } from '../data/paper2TestCatalog';
-import { db } from '../lib/firebase';
-import { saveOfflineAttempt } from '../lib/offlineStorage';
+import { persistTestAttempt } from '../lib/backend';
 import { MCQQuestion, TestAttempt, UserProfile } from '../types';
 import { Paper2AnswerKeyModal } from './Paper2AnswerKeyModal';
 
@@ -274,22 +272,7 @@ export const MockTestEngine: React.FC<MockTestEngineProps> = ({
     };
 
     try {
-      if (user.isOfflineLocal) {
-        saveOfflineAttempt(attemptPayload);
-        setSession(null);
-        onAttemptSaved(attemptPayload);
-        return;
-      }
-
-      await setDoc(doc(db, 'testAttempts', attemptId), {
-        ...attemptPayload,
-        createdAt: serverTimestamp(),
-      });
-      setSession(null);
-      onAttemptSaved(attemptPayload);
-    } catch {
-      // Offline/network fallback so test score is always saved
-      saveOfflineAttempt(attemptPayload);
+      await persistTestAttempt(user, attemptPayload);
       setSession(null);
       onAttemptSaved(attemptPayload);
     } finally {

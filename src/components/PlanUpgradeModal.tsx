@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   AlertCircle,
   Check,
@@ -20,12 +19,7 @@ import {
   SUBSCRIPTION_FEE_INR,
   verifyAndActivateKey,
 } from '../lib/activationKey';
-import {
-  buildNormalizedUserPayload,
-  db,
-  isLegacyUserDoc,
-} from '../lib/firebase';
-import { saveOfflineProfile } from '../lib/offlineStorage';
+import { persistPaidUpgrade } from '../lib/backend';
 import { UserProfile } from '../types';
 
 interface PlanUpgradeModalProps {
@@ -72,39 +66,11 @@ export const PlanUpgradeModal: React.FC<PlanUpgradeModalProps> = ({
         return;
       }
 
-      const updatedProfile: UserProfile = {
-        ...user,
-        plan: 'paid',
+      const updatedProfile = await persistPaidUpgrade(
+        user,
         deviceCode,
-        planExpiresAt: result.license.expiresAt,
-      };
-
-      if (user.isOfflineLocal) {
-        saveOfflineProfile(updatedProfile);
-      } else {
-        // Best-effort Firestore sync when online
-        try {
-          if (isLegacyUserDoc(user)) {
-            const normalized = buildNormalizedUserPayload(user, user.uid, {
-              plan: 'paid',
-            });
-            await setDoc(doc(db, 'users', user.uid), {
-              ...normalized,
-              deviceCode,
-              planExpiresAt: result.license.expiresAt,
-            });
-          } else {
-            await updateDoc(doc(db, 'users', user.uid), {
-              plan: 'paid',
-              deviceCode,
-              planExpiresAt: result.license.expiresAt,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch {
-          // Local offline license stays valid even if network is unavailable
-        }
-      }
+        result.license.expiresAt
+      );
 
       setActivatedExpiry(result.license.expiresAt);
       onUpgraded(updatedProfile);
