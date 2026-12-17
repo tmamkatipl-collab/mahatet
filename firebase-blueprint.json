@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered student or administrator profile with exam level, stream, and subscription plan.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "loginId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^(TET[0-9]{5}|ADMIN)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "mobile": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{10}$"
+        },
+        "level": {
+          "type": "string",
+          "enum": ["primary", "secondary"]
+        },
+        "stream": {
+          "type": "string",
+          "enum": ["none", "science_math", "social_science"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "paid"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "admin"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "loginId", "name", "mobile", "level", "stream", "plan", "role", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit administrator membership record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "addedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Multiple choice question added by administrators for TET preparation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "level": {
+          "type": "string",
+          "enum": ["primary", "secondary", "both"]
+        },
+        "subjectId": {
+          "type": "string",
+          "enum": ["cdp", "marathi", "english", "hindi", "maths_p1", "evs", "maths_p2", "science", "social_science"]
+        },
+        "chapterNo": {
+          "type": "integer"
+        },
+        "chapterTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "questionText": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 800
+        },
+        "options": {
+          "type": "array"
+        },
+        "correctIndex": {
+          "type": "integer"
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["easy", "medium", "hard"]
+        },
+        "isFreeSample": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "level", "subjectId", "chapterNo", "chapterTitle", "questionText", "options", "correctIndex", "explanation", "difficulty", "isFreeSample", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Immutable mock test attempt and score record for a student.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "testTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "level": {
+          "type": "string",
+          "enum": ["primary", "secondary"]
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "score": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "percentage": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "answerRecords": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "userName", "testTitle", "level", "subjectId", "score", "total", "percentage", "durationSeconds", "answerRecords", "createdAt"]
+    },
+    "StudyProgress": {
+      "title": "StudyProgress",
+      "description": "Per-subject chapter and MCQ progress for a student.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "enum": ["cdp", "marathi", "english", "hindi", "maths_p1", "evs", "maths_p2", "science", "social_science"]
+        },
+        "solvedCount": {
+          "type": "integer"
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "completedChapters": {
+          "type": "array"
+        },
+        "lastStudiedIds": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "subjectId", "solvedCount", "correctCount", "completedChapters", "lastStudiedIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered student and admin user profiles (PII protected)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Explicit administrator membership documents."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "MCQ question bank authored by admins."
+    },
+    "/testAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Immutable student mock test attempts and scores."
+    },
+    "/studyProgress/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/StudyProgress" },
+      "description": "Per-subject study progress tracked for each student."
+    }
+  }
+}

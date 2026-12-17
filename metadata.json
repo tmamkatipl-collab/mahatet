@@ -1,0 +1,6 @@
+{
+  "name": "महा-TET अभ्यासिका",
+  "description": "महाराष्ट्र शिक्षक पात्रता परीक्षा (MAHA-TET) तयारीसाठी सुटसुटीत अभ्यास, मॉक टेस्ट आणि प्रशासन पोर्टल.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
